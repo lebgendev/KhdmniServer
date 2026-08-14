@@ -209,16 +209,16 @@ app.post("/user/register", async (req, res) => {
     const year = parseInt(birth_year, 10);
 
     if (isNaN(day) || isNaN(month) || isNaN(year)) {
-        return res.status(400).json({ error: "Birth date must be valid numbers" });
+        return res.status(400).send("Birth date must be valid numbers" );
     }
 
     if (month < 1 || month > 12 || day < 1 || day > 31) {
-        return res.status(400).json({ error: "Invalid calendar month or day" });
+        return res.status(400).send("Invalid calendar month or day" );
     }
 
     const currentYear = new Date().getFullYear();
     if (year < currentYear - 120 || year > currentYear) {
-        return res.status(400).json({ error: "Invalid birth year" });
+        return res.status(400).send("Invalid birth year");
     }
 
     if(!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)){
@@ -298,9 +298,9 @@ app.get("/user/getProfile", async (req, res) => {
         const verified = validateToken(token, jwtAccess);
         if(verified){
 
-            const cached = await redisClient.hGetAll(`user:${verified.uid}`);
+            const cached = JSON.parse(await redisClient.get(`user:${verified.uid}`));
 
-            if(cached.uid){
+            if(cached?.uid){
 
                 console.log(cached);
                 console.log("Using Cached Profile for user", verified.uid);
@@ -318,7 +318,7 @@ app.get("/user/getProfile", async (req, res) => {
                 if(!rows || rows.length <= 0){
                     return res.status(401).send("Data Fetching Failed");
                 }
-                await redisClient.hSet(`user:${verified.uid}`, rows[0]);
+                await redisClient.set(`user:${verified.uid}`, JSON.stringify(rows[0]));
                 await redisClient.expire(`user:${verified.uid}`, 15*60);
                 return res.send({
                     accessToken: generateAccessJWT(verified.uid, rows[0].role),
@@ -332,8 +332,8 @@ app.get("/user/getProfile", async (req, res) => {
 
         const ver = validateToken(token, jwtRefresh);
         if(ver){
-            const cached = await redisClient.hGetAll(`user:${ver.uid}`);
-            if(cached.uid){
+            const cached = JSON.parse(await redisClient.get(`user:${ver.uid}`));
+            if(cached?.uid){
                 return res.send({
                     accessToken: generateAccessJWT(ver.uid, cached.role),
                     data: {uid: cached.uid, username: cached.username, bio: cached.bio, email: cached.email}
@@ -345,7 +345,7 @@ app.get("/user/getProfile", async (req, res) => {
                 if(!rows || rows.length <= 0){
                     return res.status(401).send("Data Fetching Failed");
                 }
-                await redisClient.hSet(`user:${ver.uid}`, rows[0]);
+                await redisClient.set(`user:${ver.uid}`, JSON.stringify(rows[0]));
                 await redisClient.expire(`user:${ver.uid}`, 15*60);
 
                 return res.send({
@@ -882,14 +882,12 @@ app.get("/jobRecommendations", async (req, res) => {
         console.log("-----------");
         console.log(token);
 
-        console.log(validateToken(token, jwtRefresh));
-
 
         const verified = validateToken(token, jwtAccess);
         if(verified){
             let user = {};
-            const cachedAcc = await redisClient.hGetAll(`user:${verified.uid}`);
-            if(cachedAcc.uid){
+            const cachedAcc = JSON.parse(await redisClient.get(`user:${verified.uid}`));
+            if(cachedAcc?.uid){
                 if(cachedAcc.role !== "candidate") return res.status(401).send("Unauthorized");
                 user = cachedAcc;
             } else {
@@ -936,7 +934,7 @@ app.get("/jobRecommendations", async (req, res) => {
         const ver = validateToken(token, jwtRefresh);
         if(ver){
             let user = {};
-            const cachedAcc = await redisClient.hGetAll(`user:${ver.uid}`);
+            const cachedAcc = JSON.parse(await redisClient.get(`user:${ver.uid}`));
             if(cachedAcc?.uid){
                 if(cachedAcc.role !== "candidate") return res.status(401).send("Unauthorized");
                 user = cachedAcc;
@@ -1167,14 +1165,14 @@ app.post("/addPost", async (req, res) => {
         if(verified){
 
             const {rows} = await pool.query(`INSERT INTO posts (poster_uid, title, description)
-                VALUES ($1, $2, $3) RETURNING uid`, [verified.uid, cleanTitle, cleanDesc]
+                VALUES ($1, $2, $3) RETURNING *`, [verified.uid, cleanTitle, cleanDesc]
             );
 
             if(!rows) return res.status(500).send("Fetching Failed");
             if(rows.length === 0) return res.status(404).send("Empty Data");
 
 
-            return res.send("Good");
+            return res.send(rows[0]);
 
         } else {
             console.log("access token invalid");
@@ -1183,15 +1181,15 @@ app.post("/addPost", async (req, res) => {
         const ver = validateToken(token, jwtRefresh);
         if(ver){
 
-            const {rows: jobRows} = pool.query(`INSERT INTO posts (poster_uid, title, description)
-                VALUES ($1, $2, $3) RETURNING uid`, [ver.uid, cleanTitle, cleanDesc]
+            const {rows: postRows} = pool.query(`INSERT INTO posts (poster_uid, title, description)
+                VALUES ($1, $2, $3) RETURNING *`, [ver.uid, cleanTitle, cleanDesc]
             );
 
-            if(!jobRows) return res.status(500).send("Fetching Failed");
-            if(jobRows.length === 0) return res.status(404).send("Empty Data");
+            if(!postRows) return res.status(500).send("Fetching Failed");
+            if(postRows.length === 0) return res.status(404).send("Empty Data");
 
 
-            return res.send("Good");
+            return res.send(postRows[0]);
             
         } else {
             return res.status(401).send("Invalid Token");
