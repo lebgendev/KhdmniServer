@@ -6,14 +6,8 @@ dotenv.config();
 import pool from './db.js';
 import str_to_vec from './str2vec.js';
 import redis from "redis";
-import multer from "multer"
-
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-        fileSize: 3 * 1024 * 1024
-    }
-});
+import rateLimit from 'express-rate-limit';
+import { pfpUpload, resumeUpload } from './storage.js';
 
 const redisClient = redis.createClient({url: process.env.REDIS_URL});
 
@@ -34,6 +28,15 @@ await redisClient.connect();
 const app = express();
 
 app.use(express.json());
+
+const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000, 
+    max: 100, 
+    standardHeaders: 'draft-7', 
+    legacyHeaders: false, 
+});
+
+app.use(limiter);
 
 const jwtRefresh = process.env.JWT_REFRESH_SECRET_KEY;
 const jwtAccess = process.env.JWT_ACCESS_SECRET_KEY;
@@ -506,7 +509,7 @@ app.post("/user/changeBio", async (req, res) => {
 });
 
 
-app.post("/user/changePfp", upload.single("avatar"), async (req, res) => {
+app.post("/user/changePfp", pfpUpload.single("avatar"), async (req, res) => {
 
     try {
 
@@ -645,6 +648,195 @@ app.post("/user/changePfp", upload.single("avatar"), async (req, res) => {
         console.log(error);
         return res.status(500).send("Internal Server Error");
     } 
+});
+
+app.post("/user/changeResume", resumeUpload.single("document"), async (req, res) => {
+
+    try {
+        if (!req.file) {
+            return res.status(400).send("Null File");
+        }
+
+        const fileBuffer = req.file.buffer;
+        const mimeType = req.file.mimetype;
+
+        if (mimeType !== "application/pdf") {
+            return res.status(400).send("Invalid File Format");
+        }
+
+
+        const author = req.header("Authorization");
+        if (!author) {
+            return res.status(401).send("No token");
+        }
+
+        const tokenArr = author.split(" ");
+        if(tokenArr.length < 2) return res.status(401).send("Invalid Token");
+
+        const token = tokenArr[1];
+
+        const projID = process.env.SUPABASE_PROJECT_ID;
+        const key = process.env.SUPABASE_KEY;
+
+
+        const verified = validateToken(token, jwtAccess);
+        if(verified){
+            
+            const url = `https://${projID}.supabase.co/storage/v1/object/resumes/uid=${verified.uid}-resume.pdf`;
+
+            const delRes = await fetch(`https://${projID}.supabase.co/storage/v1/object/resumes`, {
+                method: "DELETE",
+                headers: {
+                    "Authorization": `Bearer ${key}`,
+                    "apikey": key,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    prefixes: [`uid=${verified.uid}-resume.pdf`]
+                })
+            });
+
+            if(!delRes.ok){
+                console.log(delRes);
+                return res.status(500).send("Resume Resetting Failed");
+            }
+
+            const response = await fetch(url, {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${key}`,
+                    "apikey": key,
+                    "Content-Type": mimeType,
+                    "x-upsert": "true"
+                },
+                body: fileBuffer
+            });
+
+
+            if(response.ok){
+                return res.send("Resume Succuss");
+            } else {
+                return res.status(500).send("File Upload Failed");
+            }
+
+        } else {
+            console.log("access token invalid");
+        }
+
+        const ver = validateToken(token, jwtRefresh);
+        if(ver){
+
+            const url = `https://${projID}.supabase.co/storage/v1/object/resumes/uid=${ver.uid}-resume.pdf`;
+
+
+            const delRes = await fetch(url, {
+                method: "DELETE",
+                headers: {
+                    "Authorization": `Bearer ${key}`,
+                    "apikey": key,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    prefixes: [`uid=${ver.uid}-resume.pdf`]
+                })
+            });
+
+            if(!delRes.ok){
+                return res.status(500).send("Resume Resetting Failed");
+            }
+
+            const response = await fetch(url, {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${key}`,
+                    "apikey": key,
+                    "Content-Type": mimeType,
+                    "x-upsert": "true"
+                },
+                body: fileBuffer
+            });
+
+
+            if(response.ok){
+                return res.send("Resume Succuss");
+            } else {
+                return res.status(500).send("File Upload Failed");
+            }
+        } else {
+            return res.status(401).send("Invalid Token");
+        }
+        
+
+
+    } catch (error) {
+        console.log(error);
+        return res.status(500).send("Internal Server Error");
+    } 
+});
+
+app.get("/user/jobApplicationHistory", async (req, res) => {
+    try {
+        const author = req.header("Authorization");
+        if (!author) {
+            return res.status(401).send("No token");
+        }
+
+        const tokenArr = author.split(" ");
+        if(tokenArr.length < 2) return res.status(401).send("Invalid Token");
+
+        const token = tokenArr[1];
+
+
+
+        const verified = validateToken(token, jwtAccess);
+        if(verified){
+            if(verified.role !== "candidate") return res.status(407).send("Unauthorized");
+            const { rows } = await pool.query(
+                `SELECT ja.*, j.title, j.description, u.username
+                FROM job_applications ja 
+                JOIN users u ON  ja.job_poster_uid = u.uid
+                JOIN jobs j ON ja.job_uid = j.uid 
+                WHERE ja.candidate_uid = $1`,
+                [verified.uid]
+            );
+            if(!rows){
+                return res.status(401).send("Data Fetching Failed");
+            }
+            if(rows.length === 0){
+                return res.status(401).send("0 Applications");
+            }
+            console.log(rows);
+            console.log(rows.length);
+            return res.send({data: rows, accessToken: generateAccessJWT(verified.uid, verified.role)});
+        } else {
+            console.log("access token invalid");
+        }
+
+        const ver = validateToken(token, jwtRefresh);
+        if(ver){
+            const { rows } = await pool.query(`
+                SELECT ja.*, j.title, j.description, c.username
+                FROM job_applications ja 
+                JOIN users u ON ja.candidate_uid = u.uid 
+                JOIN users c ON ja.job_poster_uid = c.uid
+                JOIN jobs j ON ja.job_uid = j.uid 
+                WHERE ja.candidate_uid = $1 AND u.role = 'candidate'
+                `, [ver.uid]);
+            if(!rows) return res.status(500).send("Application Failed");
+            if(rows.rowCount === 0) return res.status(407).send("Unauthorized");
+            if(!rows.rows) return res.status(401).send("Data Fetching Failed");
+            if(rows.rows.length === 0) return res.status(401).send("0 Applications");
+            return res.send({data: rows.rows, accessToken: generateAccessJWT(ver.uid, "candidate")});
+        } else {
+            return res.status(401).send("Invalid Token");
+        }
+        
+
+
+    } catch (error) {
+        console.log(error);
+        return res.status(500).send("Internal Server Error");
+    }
 });
 
 
